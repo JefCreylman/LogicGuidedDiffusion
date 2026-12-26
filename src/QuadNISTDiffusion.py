@@ -201,10 +201,17 @@ class QuadNISTDiffusion(nn.Module):
 
                     with torch.enable_grad():
                         try:
-                            loss = classifier.calculate_loss(x.flatten(1), target, sigma=sigma_tensor, reduction="sum")
+                            try:
+                                loss = classifier.calculate_loss(x.flatten(1), target, sigma=sigma_tensor, reduction="sum")
+                            except:
+                                loss = classifier.calculate_loss(x, target, sigma=sigma_tensor, reduction="sum")
                         except:
                             noiseAware = False
-                            loss = classifier.calculate_loss(x.flatten(1), target, reduction="sum")
+                            try:
+                                loss = classifier.calculate_loss(x.flatten(1), target, reduction="sum")
+                            except:
+                                loss = classifier.calculate_loss(x, target, sigma=sigma_tensor, reduction="sum")
+                        
 
                     grad = torch.autograd.grad(loss, x)[0]
                     x = x.detach()

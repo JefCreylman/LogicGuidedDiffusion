@@ -13,7 +13,7 @@ class QuadNISTClassifier(nn.Module):
         self.relu = nn.ReLU()
         self.outputD = nn.Linear(512, 10)
         self.outputQ = nn.Linear(512, 4)
-        self.softmax = nn.LogSoftmax(dim=1)
+        self.logsoftmax = nn.LogSoftmax(dim=1)
 
     def forward(self, x):
         x = x.flatten(1)
@@ -24,8 +24,8 @@ class QuadNISTClassifier(nn.Module):
         d = self.outputD(x)
         q = self.outputQ(x)
 
-        d = self.softmax(d)
-        q = self.softmax(q)
+        d = self.logsoftmax(d)
+        q = self.logsoftmax(q)
 
         return {'digit': d, 'quadrant': q}
 
@@ -81,7 +81,7 @@ class NoiseAwareQuadNISTClassifier(nn.Module):
 
         self.outputD = nn.Linear(512, 10)
         self.outputQ = nn.Linear(512, 4)
-        self.softmax = nn.LogSoftmax(dim=1)
+        self.logsoftmax = nn.LogSoftmax(dim=1)
 
         self.sigmas = sigmas
         self.num_timesteps = num_timesteps if num_timesteps != None or sigmas == None else len(sigmas)
@@ -103,8 +103,8 @@ class NoiseAwareQuadNISTClassifier(nn.Module):
         d = self.outputD(x)
         q = self.outputQ(x)
 
-        d = self.softmax(d)
-        q = self.softmax(q)
+        d = self.logsoftmax(d)
+        q = self.logsoftmax(q)
 
         return {'digit': d, 'quadrant': q}
 

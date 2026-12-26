@@ -13,10 +13,11 @@ from data.data_generators.ShiftedMNIST import ShiftedMNIST
 from torch.utils.data import DataLoader, Dataset
 from src.QuadNISTClassifier import QuadNISTClassifier, NoiseAwareQuadNISTClassifier
 from src.QuadNISTDiffusion import QuadNISTDiffusion
-from src.ShiftedMNISTSegmenter import SimpleUNet
+from src.ShiftedMNISTSegmenter import SimpleUNet, NoiseAwareUNet
 from src.MNISTLeNet import LargeLeNet5
-from src.Logics import FuzzyLogic
+from src.Logics import FuzzyLogic, AdvancedConstraints
 import matplotlib.pyplot as plt
+import matplotlib.patches as patches
 
 
 
@@ -29,9 +30,9 @@ print(f"Using: {device}")
 # np.random.seed(SEED)
 
 CLASSIF_PATH = './models/NoiseAwareQuadNISTClassif/20261012_122331_T206/epoch_14.pt'
-SEGMENTER_PATH = './models/ShiftedMNISTSegmenter/20261028_135658/step_20000.pt'
-# DIFFUSION_PATH = './models/ShiftedMNISTDiffusion/20261025_083548/step_200000.pt'
-DIFFUSION_PATH = './models/QuadNISTDiffusion/20261104_163409/epoch_195.pt'
+SEGMENTER_PATH = './models/NoiseAwareShiftedMNISTSegmenter/20261129_232824/step_20000.pt'
+DIFFUSION_PATH = './models/ShiftedMNISTDiffusion/20261025_083548/step_200000.pt'
+# DIFFUSION_PATH = './models/QuadNISTDiffusion/20261104_163409/epoch_195.pt'
 LENET_PATH = './models/QuadNISTLeNet/20261104_104125/epoch_49.pt'
 
 class DiffusionDatasetGenerator(Dataset):
@@ -49,7 +50,7 @@ class DiffusionDatasetGenerator(Dataset):
 
         self.classifier = classifier
         self.omega = omega
-        if callable(target):
+        if callable(target) or classifier is None:
             self.target = target
         else:
             self.target = {'digit': torch.full((self.batch_size,), target['digit'], dtype=torch.long, device=device), 'quadrant': torch.full((self.batch_size,), target['quadrant'], dtype=torch.long, device=device)}
@@ -187,9 +188,6 @@ def testShiftedMNIST():
 
     validation_dataset = ShiftedMNIST(train=False, root='./data')
 
-    model = NoiseAwareQuadNISTClassifier.load_model_from_checkpoint(torch.load(CLASSIF_PATH))
-    model = model
-
     print(len(validation_dataset))
 
     dataloader = DataLoader(validation_dataset, batch_size=1, shuffle=True)
@@ -232,7 +230,7 @@ def testShiftedMNIST():
             axes[r, c+1].set_title(f"Target Mask (Digit: {digit_str})")
             axes[r, c+1].axis('off')
 
-            segm = SimpleUNet(1,11).to(device)
+            segm = NoiseAwareUNet(1,11).to(device)
 
             segm.load_state_dict(torch.load(SEGMENTER_PATH))
 
@@ -435,9 +433,9 @@ def testQuadNISTDiffFID():
         return FuzzyLogic.log_or(FuzzyLogic.log_and(log_p_dig4, log_p_quad3), FuzzyLogic.log_and(log_p_dig6, log_p_quad1))
 
     # OMEGAS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]
-    OMEGAS = [200, 500, 1000, 30, 40, 60, 70]
+    OMEGAS = [100, 200, 500, 1000, 30, 40, 60, 70]
 
-    CSV_FILE = "./metrics/logicGuidedDiffusionMetrics.csv"
+    CSV_FILE = "./metrics/disjunctiveLogicGuidedDiffusionMetrics.csv"
 
     os.makedirs(os.path.dirname(CSV_FILE), exist_ok=True)
 
@@ -449,9 +447,11 @@ def testQuadNISTDiffFID():
     model.eval()
     classifier.eval()
 
-    target = {'digit': TAR_DIG, 'quadrant': TAR_QUAD}
+    # target = {'digit': TAR_DIG, 'quadrant': TAR_QUAD}
     
-    # target = fuzzy_rule
+    target = fuzzy_rule
+
+    targets = [(4,3), (6,1)]
 
     with torch.no_grad():
         for omega in OMEGAS:
@@ -466,7 +466,7 @@ def testQuadNISTDiffFID():
             validation_dataloader = DataLoader(validation_dataset, BATCH_SIZE, shuffle=True)
             validation_iterator = iter(validation_dataloader)
 
-            target_dataset = FilteredQuadNIST(train=False, root='./data', combinations=[(4,3)])
+            target_dataset = FilteredQuadNIST(train=False, root='./data', combinations=targets)
             target_dataloader = DataLoader(target_dataset, BATCH_SIZE, shuffle=True)
             target_iterator = iter(target_dataloader)
 
@@ -492,7 +492,7 @@ def testQuadNISTDiffFID():
                 for j in range(BATCH_SIZE):
                     pred_dig = torch.argmax(labels['digit'][j]).item()
                     pred_quad = torch.argmax(labels['quadrant'][j]).item() + 1
-                    if pred_dig == TAR_DIG and pred_quad == TAR_QUAD:
+                    if (pred_dig, pred_quad) in targets:
                         correct += 1
 
             full_fid_score = full_fid.compute().item()
@@ -509,11 +509,178 @@ def testQuadNISTDiffFID():
                 writer.writerow([omega, full_fid_score, target_fid_score, f"{alignment_rate:.2f}"])
 
 
+def testShiftedMNISTDiffusion():
+    NUM_SAMPLES = 45        # Number of diffusion samples to display
+    BATCH_SIZE = 128        # Number of samples to generate per batch
+    CHANNELS = 1            # Number of channels per sample
+    HEIGHT, WIDTH = 56, 56  # Image height and width
+
+    # ROWS = int(np.ceil(np.sqrt(NUM_SAMPLES)))
+    ROWS = 5
+    COLS = int(np.ceil(NUM_SAMPLES/ROWS))
+
+    EQUAL_NOISE = False
+
+    # Instantiate model from checkpoint file
+    print(f"Loading Diffusion weights from: {DIFFUSION_PATH}")
+    model = QuadNISTDiffusion.load_model_from_checkpoint(torch.load(DIFFUSION_PATH, map_location=device))
+    model = model.to(device)
+    model.eval()
+
+    # Calculate LD step sizes from given sigmas (from NCSNv2)
+    # epsilon = 5e-7      # Epsilon, should be calculated with Technique 4 from NCSNv2
+    # etas = [epsilon * (s ** 2) / (model.sigmas[-1] ** 2) for s in model.sigmas]
+    # budgets = [200] * model.num_timesteps  # Refinement steps per noise level block
+
+    # Generate images
+    # print("Executing backward diffusion sample generation...")
+    # with torch.no_grad():
+    #     print("max noise: ", model.sigmas[0])
+    #     # Start from noise
+    #     seed_noise = model.sigmas[0]*torch.randn(NUM_SAMPLES, CHANNELS, HEIGHT, WIDTH, device=device)
+    #     print(seed_noise[0].shape)
+    #     if EQUAL_NOISE:
+    #         for i in range(NUM_SAMPLES-1):
+    #             seed_noise[i+1] = seed_noise[0]
+    #     start = time.time()
+    #     generated_images = model.sample(etas=etas, budgets=budgets, noise=seed_noise)
+    #     end = time.time()
+
+    #     print(f"Base took {end-start}s")
+    #     # Gemini: Norm and clamp output boundary distributions smoothly
+    #     generated_images = torch.clamp(generated_images, 0.0, 1.0)
+
+    with torch.no_grad():
+        start = time.time()
+        generated_dataset = DiffusionDatasetGenerator(model, batch_size=BATCH_SIZE, device=device)
+        generated_images = generated_dataset[0].to(device)
+        end = time.time()
+        print(f"Generation took {end-start}s, that is {(end-start)/BATCH_SIZE}s per sample")
+        classifier = NoiseAwareQuadNISTClassifier.load_model_from_checkpoint(torch.load(CLASSIF_PATH)).to(device)
+        labels = classifier(generated_images.reshape(generated_images.shape[0], -1))
+
+
+    # Visualize outputs
+    fig, axes = plt.subplots(ROWS, COLS, figsize=(COLS * 3, ROWS * 3))
+    
+    # Gemini: If generating only 1 sample, wrap axes array for indexing safety
+    if NUM_SAMPLES == 1:
+        axes = [axes]
+    else:
+        axes = axes.flatten()
+
+    for idx in range(NUM_SAMPLES):
+        # Gemini: Squeeze down channel index to form clean grayscale images
+        img = generated_images[idx].squeeze().cpu().numpy()
+        
+        axes[idx].imshow(img, cmap='gray')
+        label = f"{torch.argmax(labels['digit'][idx]).item()}: {torch.exp(torch.max(labels['digit'][idx])).item():.2f}, {torch.argmax(labels['quadrant'][idx]).item()+1}: {torch.exp(torch.max(labels['quadrant'][idx])).item():.2f}"
+        axes[idx].set_title(label)
+        axes[idx].axis('off')
+
+    plt.tight_layout()
+    plt.show()
+
+def testGuidedShiftedMNISTDiffusion():
+    NUM_SAMPLES = 45        # Number of diffusion samples to display
+    BATCH_SIZE = 45        # Number of samples to generate per batch
+    CHANNELS = 1            # Number of channels per sample
+    HEIGHT, WIDTH = 56, 56  # Image height and width
+
+    # ROWS = int(np.ceil(np.sqrt(NUM_SAMPLES)))
+    ROWS = 5
+    COLS = int(np.ceil(NUM_SAMPLES/ROWS))
+
+    EQUAL_NOISE = False
+
+    # def fuzzy_rule(output):
+    #     return AdvancedConstraints.tight_bb(output, 21, 14, 35, 35, 7)
+    # target = fuzzy_rule
+
+    def fuzzy_rule(output):
+            tbb4 = AdvancedConstraints.tight_bb(output, 21, 14, 35, 35, 4)
+            tbb6 = AdvancedConstraints.tight_bb(output, 21, 14, 35, 35, 6)
+            return FuzzyLogic.log_me_or(tbb4, tbb6)
+    target = fuzzy_rule
+
+    # Instantiate model from checkpoint file
+    print(f"Loading Diffusion weights from: {DIFFUSION_PATH}")
+    model = QuadNISTDiffusion.load_model_from_checkpoint(torch.load(DIFFUSION_PATH, map_location=device))
+    model = model.to(device)
+    model.eval()
+
+    # Calculate LD step sizes from given sigmas (from NCSNv2)
+    # epsilon = 5e-7      # Epsilon, should be calculated with Technique 4 from NCSNv2
+    # etas = [epsilon * (s ** 2) / (model.sigmas[-1] ** 2) for s in model.sigmas]
+    # budgets = [200] * model.num_timesteps  # Refinement steps per noise level block
+
+    # Generate images
+    # print("Executing backward diffusion sample generation...")
+    # with torch.no_grad():
+    #     print("max noise: ", model.sigmas[0])
+    #     # Start from noise
+    #     seed_noise = model.sigmas[0]*torch.randn(NUM_SAMPLES, CHANNELS, HEIGHT, WIDTH, device=device)
+    #     print(seed_noise[0].shape)
+    #     if EQUAL_NOISE:
+    #         for i in range(NUM_SAMPLES-1):
+    #             seed_noise[i+1] = seed_noise[0]
+    #     start = time.time()
+    #     generated_images = model.sample(etas=etas, budgets=budgets, noise=seed_noise)
+    #     end = time.time()
+
+    #     print(f"Base took {end-start}s")
+    #     # Gemini: Norm and clamp output boundary distributions smoothly
+    #     generated_images = torch.clamp(generated_images, 0.0, 1.0)
+
+    with torch.no_grad():
+        start = time.time()
+        segm = NoiseAwareUNet(1,11).to(device)
+        segm.load_state_dict(torch.load(SEGMENTER_PATH))
+        generated_dataset = DiffusionDatasetGenerator(model, batch_size=BATCH_SIZE, device=device, classifier=segm, omega = 10, target=target)
+        generated_images = generated_dataset[0].to(device)
+        end = time.time()
+        print(f"Generation took {end-start}s, that is {(end-start)/BATCH_SIZE}s per sample")
+        classifier = NoiseAwareQuadNISTClassifier.load_model_from_checkpoint(torch.load(CLASSIF_PATH)).to(device)
+        labels = classifier(generated_images.reshape(generated_images.shape[0], -1))
+
+
+    # Visualize outputs
+    fig, axes = plt.subplots(ROWS, COLS, figsize=(COLS * 3, ROWS * 3))
+    
+    # Gemini: If generating only 1 sample, wrap axes array for indexing safety
+    if NUM_SAMPLES == 1:
+        axes = [axes]
+    else:
+        axes = axes.flatten()
+
+    for idx in range(NUM_SAMPLES):
+        # Gemini: Squeeze down channel index to form clean grayscale images
+        img = generated_images[idx].squeeze().cpu().numpy()
+        
+        axes[idx].imshow(img, cmap='gray')
+        # label = f"{torch.argmax(labels['digit'][idx]).item()}: {torch.exp(torch.max(labels['digit'][idx])).item():.2f}, {torch.argmax(labels['quadrant'][idx]).item()+1}: {torch.exp(torch.max(labels['quadrant'][idx])).item():.2f}"
+        # axes[idx].set_title(label)
+        rect = patches.Rectangle(
+        (21 - 0.5, 14 - 0.5), 
+        14, 
+        21, 
+        linewidth=1.5, 
+        edgecolor='red', 
+        facecolor='none'
+        )
+        axes[idx].add_patch(rect)
+        axes[idx].axis('off')
+
+    plt.tight_layout()
+    plt.show()
 
 if __name__ == "__main__":
     # testQuadNIST()
     # testQuadNISTLeNet()
     # testShiftedMNIST()
     # testQuadNISTDiffusion()
-    testGuidedQuadNISTDiffusion()
+    # testGuidedQuadNISTDiffusion()
     # testQuadNISTDiffFID()
+    # testShiftedMNISTDiffusion()
+    testGuidedShiftedMNISTDiffusion()
+

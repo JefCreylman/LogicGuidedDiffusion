@@ -2,7 +2,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-FILE_PATH = r"metrics\guidedDiffusionMetrics.csv"
+FILE_PATH = r"metrics\disjunctiveLogicGuidedDiffusionMetrics.csv"
 
 def is125Series(val):
     if val <= 0:
